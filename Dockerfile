@@ -34,8 +34,17 @@ RUN if [ "${ARCH}" = "amd64" ] || [ "${ARCH}" = "arm64" ]; then \
     curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_${ARCH}.tar.gz" | tar -xz -C /usr/local/bin; \
     fi
 
-RUN curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | \
-    sh -s -- -b "$(go env GOPATH)"/bin "${GOLANGCI_LINT_VERSION}"
+# Download the release directly instead of using install.sh: its checksum lookup
+# also matches the *.tar.gz.sbom.json entry and fails verification.
+RUN GL_VER="${GOLANGCI_LINT_VERSION#v}" && \
+    GL_PKG="golangci-lint-${GL_VER}-linux-${ARCH}" && \
+    GL_URL="https://github.com/golangci/golangci-lint/releases/download/${GOLANGCI_LINT_VERSION}" && \
+    cd /tmp && \
+    curl -fsSL -O "${GL_URL}/${GL_PKG}.tar.gz" && \
+    curl -fsSL "${GL_URL}/golangci-lint-${GL_VER}-checksums.txt" | grep " ${GL_PKG}.tar.gz\$" | sha256sum -c - && \
+    tar -xzf "${GL_PKG}.tar.gz" && \
+    install -m 0755 "${GL_PKG}/golangci-lint" "$(go env GOPATH)/bin/golangci-lint" && \
+    rm -rf "${GL_PKG}" "${GL_PKG}.tar.gz"
 
 WORKDIR /go/src/github.com/rancher/local-path-provisioner
 COPY . .
