@@ -108,11 +108,17 @@ podAnnotations: {}
 # inaccessible to containers (AVC denial on write/create).
 # The DaemonSet runs a privileged init container, so the release namespace
 # must allow privileged pods (e.g. Pod Security Admission "privileged").
+# Only enable it for paths the host policy does not already label: if the
+# node's SELinux policy already gives the path a container-accessible type
+# (for example via a file-context rule), this DaemonSet is not needed.
 selinuxNodeSetup:
   enabled: false
   image:
     repository: busybox
-    tag: latest
+    tag: "1.37.0"
+    # Optional image digest (for example "sha256:..."). When set it is
+    # appended to the image reference as repository:tag@digest.
+    digest: ""
     pullPolicy: IfNotPresent
   # SELinux type to apply to each path. container_file_t allows any
   # container process to read and write the labeled directory.
