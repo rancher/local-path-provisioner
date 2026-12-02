@@ -864,10 +864,15 @@ func helperPodFinished(pod *v1.Pod) (bool, error) {
 	return false, nil
 }
 
+// helperPodFailureReason names the container that made the helper pod fail.
+// With --allow-unsafe-helper-pod-template the pod can have init containers
+// and more than one container, so skip the ones that exited cleanly.
 func helperPodFailureReason(pod *v1.Pod) string {
-	for _, cs := range pod.Status.ContainerStatuses {
-		if t := cs.State.Terminated; t != nil {
-			return fmt.Sprintf("container %s exited with code %d (%s)", cs.Name, t.ExitCode, t.Reason)
+	for _, statuses := range [][]v1.ContainerStatus{pod.Status.ContainerStatuses, pod.Status.InitContainerStatuses} {
+		for _, cs := range statuses {
+			if t := cs.State.Terminated; t != nil && t.ExitCode != 0 {
+				return fmt.Sprintf("container %s exited with code %d (%s)", cs.Name, t.ExitCode, t.Reason)
+			}
 		}
 	}
 	if pod.Status.Reason != "" {
