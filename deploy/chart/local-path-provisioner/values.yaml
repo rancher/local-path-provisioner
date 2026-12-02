@@ -6,7 +6,7 @@ namespaceOverride: ""
 
 image:
   repository: docker.io/rancher/local-path-provisioner
-  tag: v0.0.37
+  tag: v0.0.38
   pullPolicy: IfNotPresent
 
 helperImage:
