@@ -368,6 +368,28 @@ func dataFromPattern(pattern string, opts pvController.ProvisionOptions) (string
 	return strings.TrimSpace(buf.String()), nil
 }
 
+// ShouldProvision implements pvController.Qualifier. A claim whose
+// dataSourceRef names anything other than a PersistentVolumeClaim or a
+// VolumeSnapshot belongs to an external volume populator (KEP-1495), which
+// binds its own PV to the claim. Provisioning an empty volume for it would
+// race the populator and discard the data it prepared.
+func (p *LocalPathProvisioner) ShouldProvision(_ context.Context, pvc *v1.PersistentVolumeClaim) bool {
+	ref := pvc.Spec.DataSourceRef
+	if ref == nil {
+		return true
+	}
+	group := ""
+	if ref.APIGroup != nil {
+		group = *ref.APIGroup
+	}
+	if (group == "" && ref.Kind == "PersistentVolumeClaim") ||
+		(group == "snapshot.storage.k8s.io" && ref.Kind == "VolumeSnapshot") {
+		return true
+	}
+	logrus.Infof("skipping claim %s/%s: dataSourceRef %s %s/%s is handled by an external populator", pvc.Namespace, pvc.Name, group, ref.Kind, ref.Name)
+	return false
+}
+
 func (p *LocalPathProvisioner) Provision(_ context.Context, opts pvController.ProvisionOptions) (*v1.PersistentVolume, pvController.ProvisioningState, error) {
 	cfg, err := p.pickConfig(opts.StorageClass.Name)
 	if err != nil {
