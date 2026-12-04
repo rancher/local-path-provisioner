@@ -1,8 +1,12 @@
 package main
 
 import (
+	"context"
 	"sync"
 	"testing"
+
+	v1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // An empty string in a "paths" list must be rejected with an error, not
@@ -88,5 +92,35 @@ func TestRefreshConfigKeepsLastValidConfigOnEmptyPath(t *testing.T) {
 	}
 	if p.config != good {
 		t.Fatalf("last valid config was not kept")
+	}
+}
+
+// Claims whose dataSourceRef names a volume populator (KEP-1495) must be left
+// to that populator; claims cloned from a PVC or a VolumeSnapshot, and claims
+// without a data source, keep being provisioned as before.
+func TestShouldProvisionSkipsVolumePopulators(t *testing.T) {
+	snapshotGroup := "snapshot.storage.k8s.io"
+	populatorGroup := "populator.example.com"
+	tests := []struct {
+		name string
+		ref  *v1.TypedObjectReference
+		want bool
+	}{
+		{"no data source", nil, true},
+		{"PersistentVolumeClaim", &v1.TypedObjectReference{Kind: "PersistentVolumeClaim", Name: "src"}, true},
+		{"VolumeSnapshot", &v1.TypedObjectReference{APIGroup: &snapshotGroup, Kind: "VolumeSnapshot", Name: "snap"}, true},
+		{"volume populator", &v1.TypedObjectReference{APIGroup: &populatorGroup, Kind: "Restore", Name: "restore"}, false},
+	}
+	p := &LocalPathProvisioner{}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pvc := &v1.PersistentVolumeClaim{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "data"},
+				Spec:       v1.PersistentVolumeClaimSpec{DataSourceRef: tt.ref},
+			}
+			if got := p.ShouldProvision(context.Background(), pvc); got != tt.want {
+				t.Errorf("ShouldProvision() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
