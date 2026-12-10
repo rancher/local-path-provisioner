@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.29.0
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS base
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS base
 
 ARG TARGETARCH
 
