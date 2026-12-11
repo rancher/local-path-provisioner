@@ -28,6 +28,11 @@ jobs:
         run: |
           if [[ "${GITHUB_REF}" == "refs/heads/master" ]]; then
             echo "chart_tag=0.0.0-master" >> "$GITHUB_OUTPUT"
+            # The chart version must be SemVer, so the master chart is pushed
+            # as 0.0.0-master and additionally tagged master-head, matching
+            # the master-head image it deploys.
+            echo "extra_tag=master-head" >> "$GITHUB_OUTPUT"
+            echo "image_tag=master-head" >> "$GITHUB_OUTPUT"
           elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             version="${GITHUB_REF#refs/tags/v}"
             echo "chart_tag=${version}" >> "$GITHUB_OUTPUT"
@@ -43,10 +48,39 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Package Helm chart
+      - name: Use the master-head image in the master chart
+        if: ${{ steps.set_tag.outputs.image_tag != '' }}
+        env:
+          IMAGE_TAG: ${{ steps.set_tag.outputs.image_tag }}
+        # Replace only the tag of the top-level image block, keeping the
+        # layout and comments of values.yaml as they are.
         run: |
-          helm package ./${{ env.CHART_DIR }} --destination ./chart --version ${{ steps.set_tag.outputs.chart_tag }}
+          sed -i "/^image:/,/^[^ ]/ s/^  tag: .*/  tag: ${IMAGE_TAG}/" "${CHART_DIR}/values.yaml"
+          if [[ "$(yq '.image.tag' "${CHART_DIR}/values.yaml")" != "${IMAGE_TAG}" ]]; then
+            echo "Failed to set image.tag to ${IMAGE_TAG} in ${CHART_DIR}/values.yaml" >&2
+            exit 1
+          fi
+
+      - name: Package Helm chart
+        env:
+          IMAGE_TAG: ${{ steps.set_tag.outputs.image_tag }}
+        run: |
+          helm package ./${{ env.CHART_DIR }} --destination ./chart --version ${{ steps.set_tag.outputs.chart_tag }} \
+            ${IMAGE_TAG:+--app-version "${IMAGE_TAG}"}
 
       - name: Push Helm chart
         run: |
           helm push ./chart/*.tgz oci://${{ env.HELM_REGISTRY }}/${{ github.repository_owner }}/${{ github.event.repository.name }}/charts
+
+      - name: Install ORAS
+        if: ${{ steps.set_tag.outputs.extra_tag != '' }}
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+
+      - name: Add extra tag to Helm chart
+        if: ${{ steps.set_tag.outputs.extra_tag != '' }}
+        env:
+          CHART_REF: ${{ env.HELM_REGISTRY }}/${{ github.repository_owner }}/${{ github.event.repository.name }}/charts/local-path-provisioner
+          CHART_TAG: ${{ steps.set_tag.outputs.chart_tag }}
+          EXTRA_TAG: ${{ steps.set_tag.outputs.extra_tag }}
+        run: |
+          oras tag "${CHART_REF}:${CHART_TAG}" "${EXTRA_TAG}"
