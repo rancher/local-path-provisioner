@@ -348,6 +348,30 @@ kubectl delete -f https://raw.githubusercontent.com/rancher/local-path-provision
 kubectl delete -f https://raw.githubusercontent.com/rancher/local-path-provisioner/master/deploy/local-path-storage.yaml
 ```
 
+## Container Image Signing
+
+The `rancher/local-path-provisioner` images on Docker Hub and `ghcr.io/rancher/local-path-provisioner` images on GHCR are signed by the [build workflow](./.github/workflows/build.yml) with [Cosign](https://docs.sigstore.dev/cosign/) keyless signing: right after the multi-arch image index is built and pushed, its digest is signed using the GitHub Actions OIDC identity of the workflow, and the signature is stored in each registry and recorded in the Rekor transparency log. Release images and branch builds (`master` and `v*` branches, published as `<branch>-head`) are signed; images published before signing was introduced are not.
+
+Verify an image with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) v3.1.0 or later. The exact identity ties the signature to the release you expect, so an image signed for another tag is rejected:
+
+```bash
+cosign verify docker.io/rancher/local-path-provisioner:${Version} \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity "https://github.com/rancher/local-path-provisioner/.github/workflows/build.yml@refs/tags/${Version}"
+```
+
+For a branch build, use the branch ref in the identity, such as `build.yml@refs/heads/master` for `master-head`.
+
+Only the multi-arch image index is signed: verify an image by its tag or index digest, not by the digest of a single-platform manifest.
+
+A mirrored image keeps the same digest. If its signature was not mirrored with it, read the signature from the original repository:
+
+```bash
+COSIGN_REPOSITORY=docker.io/rancher/local-path-provisioner cosign verify <mirrored-image> ...
+```
+
+To mirror an image together with its signature, copy its OCI referrers as well, for example with `regctl image copy --referrers`.
+
 ## Debug
 > it providers a out-of-cluster debug env for developers
 ### debug
