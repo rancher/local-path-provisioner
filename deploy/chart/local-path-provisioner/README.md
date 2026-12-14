@@ -114,6 +114,23 @@ $ helm install --name local-path-storage --namespace local-path-storage ./deploy
 
 > **Tip**: You can use the default [values.yaml](values.yaml)
 
+### Harvester
+
+On Harvester, the admission webhook rejects a `StorageClass` that uses a
+provisioner other than Longhorn unless it carries the
+`cdi.harvesterhci.io/storageProfileVolumeModeAccessModes` annotation. Set it
+through `storageClass.annotations`, for example with a values file (a values
+file avoids the quoting problems `--set` has with JSON):
+
+```yaml
+storageClass:
+  annotations:
+    cdi.harvesterhci.io/storageProfileVolumeModeAccessModes: '{"Filesystem":["ReadWriteOnce"]}'
+```
+
+Without it, `helm install` fails with `missing annotation
+cdi.harvesterhci.io/storageProfileVolumeModeAccessModes`.
+
 ## RBAC
 
 By default the chart will install the recommended RBAC roles and rolebindings.

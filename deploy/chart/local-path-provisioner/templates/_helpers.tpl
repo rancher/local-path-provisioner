@@ -56,6 +56,66 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{/*
+Name of the SELinux node-setup DaemonSet. The fullname is truncated to 52
+characters (and any trailing "-" trimmed) before "-node-setup" (11 characters)
+is appended, so the result never exceeds the 63 character DNS label limit.
+*/}}
+{{- define "local-path-provisioner.nodeSetupName" -}}
+{{- printf "%s-node-setup" (include "local-path-provisioner.fullname" . | trunc 52 | trimSuffix "-") -}}
+{{- end -}}
+
+{{/*
+Value of the app.kubernetes.io/name label for the SELinux node-setup pods.
+Capped at 63 characters for the same reason as the DaemonSet name.
+*/}}
+{{- define "local-path-provisioner.nodeSetupLabelName" -}}
+{{- printf "%s-node-setup" (include "local-path-provisioner.name" . | trunc 52 | trimSuffix "-") -}}
+{{- end -}}
+
+{{/*
+Validate selinuxNodeSetup values. The paths are passed to a privileged
+container that runs "chroot /host chcon -R" on them, so refuse anything that
+could relabel the host's system directories or that is not a plain, clean,
+absolute path.
+*/}}
+{{- define "local-path-provisioner.validateSelinuxNodeSetup" -}}
+{{- $cfg := .Values.selinuxNodeSetup -}}
+{{- if not (regexMatch "^[a-z0-9_]+$" (toString $cfg.selinuxType)) -}}
+{{- fail (printf "selinuxNodeSetup.selinuxType %q is invalid: it must match ^[a-z0-9_]+$ (for example container_file_t)" (toString $cfg.selinuxType)) -}}
+{{- end -}}
+{{- $forbiddenTrees := list "/bin" "/boot" "/dev" "/etc" "/lib" "/lib64" "/proc" "/root" "/run" "/sbin" "/sys" "/usr" -}}
+{{- $forbiddenExact := list "/home" "/mnt" "/opt" "/srv" "/tmp" "/var" "/var/lib" -}}
+{{- range $i, $p := $cfg.paths -}}
+{{- if not (kindIs "string" $p) -}}
+{{- fail (printf "selinuxNodeSetup.paths[%d] must be a string, got %s" $i (kindOf $p)) -}}
+{{- end -}}
+{{- if eq $p "" -}}
+{{- fail (printf "selinuxNodeSetup.paths[%d] must not be empty" $i) -}}
+{{- end -}}
+{{- if not (hasPrefix "/" $p) -}}
+{{- fail (printf "selinuxNodeSetup.paths[%d] %q must be an absolute path (start with \"/\")" $i $p) -}}
+{{- end -}}
+{{- if eq $p "/" -}}
+{{- fail (printf "selinuxNodeSetup.paths[%d] must not be \"/\": relabeling the whole host filesystem is not allowed" $i) -}}
+{{- end -}}
+{{- if not (regexMatch "^[A-Za-z0-9._/-]+$" $p) -}}
+{{- fail (printf "selinuxNodeSetup.paths[%d] %q contains characters outside [A-Za-z0-9._/-]" $i $p) -}}
+{{- end -}}
+{{- if ne (clean $p) $p -}}
+{{- fail (printf "selinuxNodeSetup.paths[%d] %q is not a clean path (no trailing \"/\", \"//\", \".\" or \"..\" elements); did you mean %q?" $i $p (clean $p)) -}}
+{{- end -}}
+{{- range $forbiddenTrees -}}
+{{- if or (eq $p .) (hasPrefix (printf "%s/" .) $p) -}}
+{{- fail (printf "selinuxNodeSetup.paths[%d] %q is inside the system directory %s, which must not be relabeled" $i $p .) -}}
+{{- end -}}
+{{- end -}}
+{{- if has $p $forbiddenExact -}}
+{{- fail (printf "selinuxNodeSetup.paths[%d] %q is a top-level system directory and must not be relabeled; use a subdirectory such as %s/local-path-provisioner" $i $p $p) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Create the name of the service account to use.
 */}}
 {{- define "local-path-provisioner.serviceAccountName" -}}
