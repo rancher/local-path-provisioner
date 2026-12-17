@@ -1,0 +1,30 @@
+# The annotation is set by the PVC author. With the path pattern of the storage
+# class, it would move the volume to the base path of the provisioner.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    example.com/sub-dir: ../../
+  name: traversal-to-base-path-pvc
+spec:
+  storageClassName: security-pvc-annotation-path-pattern
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 100Mi
+---
+# This one would move the volume to the directory of a PVC in another namespace.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    example.com/sub-dir: ../../other-namespace/other-pvc/data
+  name: traversal-to-other-pvc-pvc
+spec:
+  storageClassName: security-pvc-annotation-path-pattern
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 100Mi

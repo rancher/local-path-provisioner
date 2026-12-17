@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -318,6 +319,17 @@ type pvMetadata struct {
 	PVC    metav1.ObjectMeta
 }
 
+// isPathWithin reports whether path is dir itself or is located inside dir.
+// The comparison is lexical and is done on the normalized form of both paths,
+// so "dir/../other" is not within dir. Symbolic links are not resolved.
+func isPathWithin(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return false
+	}
+	return filepath.IsLocal(rel)
+}
+
 func pathFromPattern(pattern string, opts pvController.ProvisionOptions, allowUnsafePath bool) (string, error) {
 	metadata := pvMetadata{
 		PVName: opts.PVName,
@@ -342,7 +354,18 @@ func pathFromPattern(pattern string, opts pvController.ProvisionOptions, allowUn
 	path := buf.String()
 	fixedBasePathPrefix := filepath.Join(opts.PVC.Namespace, opts.PVC.Name) + string(filepath.Separator)
 	if !strings.HasPrefix(path, fixedBasePathPrefix) {
-		return "", fmt.Errorf("pathPattern must start with {{ .PVC.Namespace }}/{{ .PVC.Name }}/: %s", path)
+		return "", fmt.Errorf("pathPattern must start with {{ .PVC.Namespace }}/{{ .PVC.Name }}/: %q", path)
+	}
+
+	// The rendered path can carry values chosen by the PVC author, such as
+	// annotations, so a parent directory reference can come from the PVC and
+	// not only from the StorageClass. The prefix check above runs on the path
+	// as rendered, and "<namespace>/<name>/../.." passes it.
+	if slices.Contains(strings.Split(path, string(filepath.Separator)), "..") {
+		return "", fmt.Errorf("path rendered from pathPattern contains a parent directory reference (..): %q", path)
+	}
+	if strings.ContainsRune(path, 0) {
+		return "", fmt.Errorf("path rendered from pathPattern contains a NUL character: %q", path)
 	}
 
 	return path, nil
@@ -443,9 +466,15 @@ func (p *LocalPathProvisioner) provisionFor(opts pvController.ProvisionOptions, 
 			err = errors.Wrapf(err, "failed to create path from pattern %v", pathPattern)
 			return nil, pvController.ProvisioningFinished, err
 		}
-		// Check for directory traversal attempts in the path.
-		if !allowUnsafePath && !filepath.IsLocal(folderName) {
-			return nil, pvController.ProvisioningFinished, fmt.Errorf("folder path contains invalid references: %s", folderName)
+		// Backstop for the checks in pathFromPattern: whatever was rendered,
+		// the volume must be inside the directory of its own PVC. Staying
+		// inside basePath is not enough, because basePath also holds the
+		// volumes of every other PVC.
+		if !allowUnsafePath {
+			pvcPath := filepath.Join(basePath, opts.PVC.Namespace, opts.PVC.Name)
+			if !filepath.IsLocal(folderName) || !isPathWithin(pvcPath, filepath.Join(basePath, folderName)) {
+				return nil, pvController.ProvisioningFinished, fmt.Errorf("folder path %q is not inside the directory of its PVC", folderName)
+			}
 		}
 	}
 
