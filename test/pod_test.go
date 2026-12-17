@@ -216,6 +216,23 @@ func (p *PodTestSuite) TestPodWithCustomPathPatternStorageClasses() {
 	runTest(p, []string{p.config.IMAGE}, "ready", hostPathVolumeType)
 }
 
+func (p *PodTestSuite) TestPodWithCustomPathPatternFromPVCAnnotation() {
+	p.kustomizeDir = "custom-path-pattern-pvc-annotation"
+	kustomizeDir := testdataFile(p.kustomizeDir)
+
+	runTest(p, []string{p.config.IMAGE}, "ready", hostPathVolumeType)
+
+	// The storage class appends the PVC annotation "example.com/sub-dir" to the
+	// directory of the PVC. A value that stays inside that directory is allowed.
+	pathCmd := "kubectl get pv \"$(kubectl get pvc local-path-pvc -o jsonpath='{.spec.volumeName}')\" -o jsonpath='{.spec.hostPath.path}'"
+	c := createCmd(p.T(), pathCmd, kustomizeDir, p.config.envs(), nil)
+	output, err := c.CombinedOutput()
+	if err != nil {
+		p.FailNow("", "failed to get PV path", string(output), err)
+	}
+	p.Equal("/opt/local-path-provisioner/default/local-path-pvc/data/db", strings.TrimSpace(string(output)), "PV path should be inside the directory of the PVC")
+}
+
 func (p *PodTestSuite) TestPodWithUserGroupPermPattern() {
 	p.kustomizeDir = "pod-with-perm-pattern"
 	kustomizeDir := testdataFile(p.kustomizeDir)
@@ -246,90 +263,99 @@ func (p *PodTestSuite) TestPodWithSkipPathPatternCheckByAnnotation() {
 	runTest(p, []string{p.config.IMAGE}, "ready", hostPathVolumeType)
 }
 
-// ADD THIS NEW TEST METHOD
+// A pathPattern written by the storage class author must keep the volume
+// inside the directory of the PVC.
 func (p *PodTestSuite) TestPathTraversalPrevention() {
-	testCases := []struct {
-		name          string
-		kustomizeDir  string
-		expectedError string
-		description   string
-	}{
-		{
-			name:          "BasicDirectoryTraversal",
-			kustomizeDir:  "security-basic-traversal-path",
-			expectedError: "invalid reference",
-			description:   "Basic directory traversal with ../",
-		},
-	}
+	p.kustomizeDir = "security-basic-traversal-path"
 
-	for _, tc := range testCases {
-		p.Run(tc.name, func() {
-			p.T().Logf("Testing: %s", tc.description)
-			p.kustomizeDir = tc.kustomizeDir
-			p.verifyProvisioningFailed(tc.expectedError)
-		})
-	}
+	p.deployAndVerifyProvisioningRejected([]string{"security-test-pvc"}, "pathPattern must start with")
 }
 
-func (p *PodTestSuite) verifyProvisioningFailed(expectedError string) {
+// A pathPattern can use PVC annotations, which are set by the PVC author and
+// not by the storage class author. A parent directory reference in such a
+// value must not move the volume out of the directory of the PVC, even when
+// the resulting path stays inside the base path of the provisioner.
+func (p *PodTestSuite) TestPathTraversalFromPVCAnnotationPrevention() {
+	p.kustomizeDir = "security-pvc-annotation-traversal-path"
+
+	p.deployAndVerifyProvisioningRejected(
+		[]string{"traversal-to-base-path-pvc", "traversal-to-other-pvc-pvc"},
+		"contains a parent directory reference",
+	)
+}
+
+// deployAndVerifyProvisioningRejected deploys the provisioner together with
+// the resources of the test, and checks that the provisioner refuses to
+// provision a volume for each of the PVCs.
+func (p *PodTestSuite) deployAndVerifyProvisioningRejected(pvcNames []string, expectedError string) {
 	kustomizeDir := testdataFile(p.kustomizeDir)
 
-	// Apply the deployment
 	cmds := []string{
+		fmt.Sprintf("kustomize edit set image docker.io/rancher/local-path-provisioner=%s", p.config.IMAGE),
 		fmt.Sprintf("kustomize edit add label %s:%s -f", LabelKey, LabelValue),
 		"kustomize build | kubectl apply -f -",
+		// The pods of the test never become ready, so wait for the provisioner only.
+		"kubectl -n local-path-storage rollout status deployment/local-path-provisioner --timeout=120s",
 	}
-
 	for _, cmd := range cmds {
 		_, err := runCmd(p.T(), cmd, kustomizeDir, p.config.envs(), nil)
 		if err != nil {
-			p.FailNow("", "failed to apply deployment", err)
+			p.FailNow("", "failed to run command", cmd, err)
 		}
 	}
 
-	// Wait a bit for provisioning to be attempted
-	time.Sleep(10 * time.Second)
+	for _, pvcName := range pvcNames {
+		p.verifyProvisioningRejected(pvcName, expectedError)
+	}
+}
 
-	// Check that PVC is not bound (provisioning should fail)
-	checkPVCCmd := fmt.Sprintf("kubectl get pvc -l %s=%s -o jsonpath='{.items[0].status.phase}'", LabelKey, LabelValue)
+// verifyProvisioningRejected waits until the provisioner reports that it
+// refused to provision a volume for the PVC with the expected error. Unlike a
+// PVC that is only Pending, this shows that the provisioner saw the PVC and
+// rejected it.
+func (p *PodTestSuite) verifyProvisioningRejected(pvcName, expectedError string) {
+	kustomizeDir := testdataFile(p.kustomizeDir)
 
-	timeout := time.After(30 * time.Second)
-	tick := time.Tick(2 * time.Second)
+	phaseCmd := fmt.Sprintf("kubectl get pvc %s -o jsonpath='{.status.phase}'", pvcName)
+	eventsCmd := fmt.Sprintf(
+		"kubectl get events --field-selector involvedObject.kind=PersistentVolumeClaim,involvedObject.name=%s,reason=ProvisioningFailed -o jsonpath='{.items[*].message}'",
+		pvcName,
+	)
 
-	for {
-		select {
-		case <-timeout:
-			// Timeout is expected - PVC should remain Pending due to security rejection
-			p.T().Log("PVC correctly remained in Pending state due to security validation")
-			return
-
-		case <-tick:
-			c := createCmd(p.T(), checkPVCCmd, kustomizeDir, p.config.envs(), nil)
-			output, err := c.CombinedOutput()
-			if err != nil {
-				p.T().Logf("PVC check error (expected): %v", err)
-				continue
-			}
-
-			pvcStatus := strings.TrimSpace(string(output))
-			p.T().Logf("PVC Status: %s", pvcStatus)
-
-			if pvcStatus == "Bound" {
-				p.FailNow("", "PVC was bound when it should have been rejected due to security validation")
-			}
-
-			// Check provisioner logs for security error
-			logCmd := `kubectl logs -l app=local-path-provisioner -n local-path-storage --tail=50`
-			logC := createCmd(p.T(), logCmd, kustomizeDir, p.config.envs(), nil)
-			logOutput, logErr := logC.CombinedOutput()
-			if logErr == nil && len(expectedError) > 0 {
-				logStr := string(logOutput)
-				if strings.Contains(logStr, expectedError) || strings.Contains(logStr, "invalid reference") {
-					p.T().Log("Security validation correctly rejected the malicious path pattern")
-					return
-				}
-			}
+	pvcPhase := func() string {
+		c := createCmd(p.T(), phaseCmd, kustomizeDir, p.config.envs(), nil)
+		output, err := c.CombinedOutput()
+		if err != nil {
+			p.FailNow("", "failed to get the phase of PVC %s: %v: %s", pvcName, err, string(output))
 		}
+		return strings.TrimSpace(string(output))
+	}
+
+	var lastEvents string
+	deadline := time.After(120 * time.Second)
+	tick := time.Tick(2 * time.Second)
+	for {
+		if phase := pvcPhase(); phase != "Pending" {
+			p.FailNow("", "PVC %s is %s when provisioning should have been rejected", pvcName, phase)
+		}
+
+		c := createCmd(p.T(), eventsCmd, kustomizeDir, p.config.envs(), nil)
+		output, err := c.CombinedOutput()
+		lastEvents = string(output)
+		if err == nil && strings.Contains(lastEvents, expectedError) {
+			break
+		}
+
+		select {
+		case <-deadline:
+			p.FailNow("", "no ProvisioningFailed event containing %q for PVC %s, got: %q", expectedError, pvcName, lastEvents)
+		case <-tick:
+		}
+	}
+
+	// The provisioner retries a rejected PVC. It must stay unbound.
+	if phase := pvcPhase(); phase != "Pending" {
+		p.FailNow("", "PVC %s is %s after provisioning was rejected", pvcName, phase)
 	}
 }
 

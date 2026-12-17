@@ -1,0 +1,10 @@
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: security-pvc-annotation-path-pattern
+provisioner: rancher.io/local-path
+parameters:
+  nodePath: /opt/local-path-provisioner
+  pathPattern: '{{ .PVC.Namespace }}/{{ .PVC.Name }}/{{ index .PVC.Annotations "example.com/sub-dir" }}'
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete
