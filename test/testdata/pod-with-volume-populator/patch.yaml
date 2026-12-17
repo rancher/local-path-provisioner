@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: local-path-pvc
+spec:
+  dataSourceRef:
+    apiGroup: populator.example.com
+    kind: Restore
+    name: restore
