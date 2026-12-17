@@ -263,6 +263,29 @@ func (p *PodTestSuite) TestPodWithSkipPathPatternCheckByAnnotation() {
 	runTest(p, []string{p.config.IMAGE}, "ready", hostPathVolumeType)
 }
 
+// A claim whose dataSourceRef names a volume populator (KEP-1495) must be left
+// to that populator: the provisioner skips it, so the claim stays Pending even
+// after the scheduler has selected a node for its pod.
+func (p *PodTestSuite) TestPodWithVolumePopulatorDataSourceRef() {
+	p.kustomizeDir = "pod-with-volume-populator"
+
+	cmds := []string{
+		fmt.Sprintf("kustomize edit set image docker.io/rancher/local-path-provisioner=%s", p.config.IMAGE),
+		fmt.Sprintf("kustomize edit add label %s:%s -f", LabelKey, LabelValue),
+		"kustomize build | kubectl apply -f -",
+		// A selected node is what makes the provisioner act on a WaitForFirstConsumer claim.
+		`kubectl wait pvc local-path-pvc --for=jsonpath='{.metadata.annotations.volume\.kubernetes\.io/selected-node}' --timeout=120s`,
+		`timeout 60 bash -c 'until kubectl -n local-path-storage logs deployment/local-path-provisioner | grep -q "skipping claim default/local-path-pvc"; do sleep 2; done'`,
+		"kubectl wait pvc local-path-pvc --for=jsonpath='{.status.phase}'=Pending --timeout=10s",
+	}
+	for _, cmd := range cmds {
+		_, err := runCmd(p.T(), cmd, testdataFile(p.kustomizeDir), p.config.envs(), nil)
+		if err != nil {
+			p.FailNow("", "failed to run command", cmd, err)
+		}
+	}
+}
+
 // A pathPattern written by the storage class author must keep the volume
 // inside the directory of the PVC.
 func (p *PodTestSuite) TestPathTraversalPrevention() {
