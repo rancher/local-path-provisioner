@@ -201,7 +201,7 @@ func (p *LocalPathProvisioner) Resize(pv *v1.PersistentVolume, requestSize resou
 		Mode:        *pv.Spec.VolumeMode,
 		SizeInBytes: requestSize.Value(),
 		Node:        node,
-	}, nil); err != nil {
+	}, cfg); err != nil {
 		return requestSize, false, err
 	}
 

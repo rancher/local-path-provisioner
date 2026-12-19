@@ -311,6 +311,10 @@ func startDaemon(c *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	resyncPeriod := pvController.DefaultResyncPeriod
+	informerFactory := informers.NewSharedInformerFactory(kubeClient, resyncPeriod)
+	claimInformer := informerFactory.Core().V1().PersistentVolumeClaims().Informer()
+	volumeInformer := informerFactory.Core().V1().PersistentVolumes().Informer()
 	pc := pvController.NewProvisionController(
 		ctx,
 		kubeClient,
@@ -320,10 +324,9 @@ func startDaemon(c *cli.Command) error {
 		pvController.FailedProvisionThreshold(provisioningRetryCount),
 		pvController.FailedDeleteThreshold(deletionRetryCount),
 		pvController.Threadiness(workerThreads),
+		pvController.ClaimsInformer(claimInformer),
+		pvController.VolumesInformer(volumeInformer),
 	)
-	resyncPeriod := pvController.DefaultResyncPeriod
-	informerFactory := informers.NewSharedInformerFactory(kubeClient, resyncPeriod)
-	volumeInformer := informerFactory.Core().V1().PersistentVolumes().Informer()
 	rc := resizeController.NewResizeController(
 		DefaultResizerName,
 		provisioner,
@@ -334,7 +337,7 @@ func startDaemon(c *cli.Command) error {
 		false,
 		resyncPeriod,
 	)
-	go volumeInformer.Run(ctx.Done())
+	informerFactory.Start(ctx.Done())
 	go rc.Run(1, ctx)
 
 	logrus.Debug("Provisioner started")
