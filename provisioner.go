@@ -159,6 +159,7 @@ func NewProvisioner(ctx context.Context, kubeClient *clientset.Clientset,
 	return p, nil
 }
 
+// Name returns the name used by the external resizer controller.
 func (p *LocalPathProvisioner) Name() string {
 	return DefaultResizerName
 }
@@ -189,7 +190,7 @@ func (p *LocalPathProvisioner) Resize(pv *v1.PersistentVolume, requestSize resou
 	}
 	resizeCmd := make([]string, 0, 2)
 	if p.config.ResizeCommand == "" {
-		resizeCmd = append(resizeCmd, "/bin/sh", "/script/resize")
+		resizeCmd = append(resizeCmd, "/bin/sh", "-c", `if [ -f /script/resize ]; then exec /bin/sh /script/resize "$@"; fi`, "resize")
 	} else {
 		resizeCmd = append(resizeCmd, p.config.ResizeCommand)
 	}
@@ -847,25 +848,27 @@ func (p *LocalPathProvisioner) createHelperPod(action ActionType, cmd []string, 
 
 	keyToPathItems := make([]v1.KeyToPath, 0, 2)
 
-	if p.config.SetupCommand == "" {
+	if action == ActionTypeCreate && p.config.SetupCommand == "" {
 		keyToPathItems = append(keyToPathItems, v1.KeyToPath{
 			Key:  "setup",
 			Path: "setup",
 		})
 	}
 
-	if p.config.TeardownCommand == "" {
+	if action == ActionTypeDelete && p.config.TeardownCommand == "" {
 		keyToPathItems = append(keyToPathItems, v1.KeyToPath{
 			Key:  "teardown",
 			Path: "teardown",
 		})
 	}
 
-	if p.config.ResizeCommand == "" {
+	var optional *bool
+	if action == ActionTypeResize && p.config.ResizeCommand == "" {
 		keyToPathItems = append(keyToPathItems, v1.KeyToPath{
 			Key:  "resize",
 			Path: "resize",
 		})
+		optional = ptr.To(true)
 	}
 
 	if len(keyToPathItems) > 0 {
@@ -876,7 +879,8 @@ func (p *LocalPathProvisioner) createHelperPod(action ActionType, cmd []string, 
 					LocalObjectReference: v1.LocalObjectReference{
 						Name: p.configMapName,
 					},
-					Items: keyToPathItems,
+					Items:    keyToPathItems,
+					Optional: optional,
 				},
 			},
 		})
