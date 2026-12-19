@@ -9,14 +9,17 @@ import (
 	"path/filepath"
 	"syscall"
 
+	resizeController "github.com/kubernetes-csi/external-resizer/pkg/controller"
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 	"github.com/urfave/cli/v3"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/informers"
 	clientset "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/klog/v2"
 
 	pvController "sigs.k8s.io/sig-storage-lib-external-provisioner/v11/controller"
@@ -28,6 +31,7 @@ var (
 	FlagProvisionerName              = "provisioner-name"
 	EnvProvisionerName               = "PROVISIONER_NAME"
 	DefaultProvisionerName           = "rancher.io/local-path"
+	DefaultResizerName               = "rancher.io/local-path-resizer"
 	FlagNamespace                    = "namespace"
 	EnvNamespace                     = "POD_NAMESPACE"
 	DefaultNamespace                 = "local-path-storage"
@@ -302,6 +306,7 @@ func startDaemon(c *cli.Command) error {
 		serviceAccountName,
 		helperPodYaml,
 		c.Bool(FlagAllowUnsafeHelperPodTemplate),
+		provisionerName,
 	)
 	if err != nil {
 		return err
@@ -316,6 +321,22 @@ func startDaemon(c *cli.Command) error {
 		pvController.FailedDeleteThreshold(deletionRetryCount),
 		pvController.Threadiness(workerThreads),
 	)
+	resyncPeriod := pvController.DefaultResyncPeriod
+	informerFactory := informers.NewSharedInformerFactory(kubeClient, resyncPeriod)
+	volumeInformer := informerFactory.Core().V1().PersistentVolumes().Informer()
+	rc := resizeController.NewResizeController(
+		DefaultResizerName,
+		provisioner,
+		kubeClient,
+		resyncPeriod,
+		informerFactory,
+		workqueue.DefaultTypedControllerRateLimiter[string](),
+		false,
+		resyncPeriod,
+	)
+	go volumeInformer.Run(ctx.Done())
+	go rc.Run(1, ctx)
+
 	logrus.Debug("Provisioner started")
 	pc.Run(ctx)
 	logrus.Debug("Provisioner stopped")
