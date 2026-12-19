@@ -21,8 +21,10 @@ import (
 	"github.com/sirupsen/logrus"
 	v1 "k8s.io/api/core/v1"
 	k8serror "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clientset "k8s.io/client-go/kubernetes"
+	"k8s.io/utils/ptr"
 
 	pvController "sigs.k8s.io/sig-storage-lib-external-provisioner/v11/controller"
 )
@@ -32,6 +34,7 @@ type ActionType string
 const (
 	ActionTypeCreate = "create"
 	ActionTypeDelete = "delete"
+	ActionTypeResize = "resize"
 )
 
 const (
@@ -57,10 +60,12 @@ const (
 )
 
 const (
-	nodeNameAnnotationKey     = "local.path.provisioner/selected-node"
-	userPatternAnnotationKey  = "userPattern"
-	groupPatternAnnotationKey = "groupPattern"
-	permPatternAnnotationKey  = "permPattern"
+	nodeNameAnnotationKey               = "local.path.provisioner/selected-node"
+	provisionerNameAnnotationKey        = "local.path.provisioner/provisioner-name"
+	defaultProvisionerNameAnnotationKey = "pv.kubernetes.io/provisioned-by"
+	userPatternAnnotationKey            = "userPattern"
+	groupPatternAnnotationKey           = "groupPattern"
+	permPatternAnnotationKey            = "permPattern"
 )
 
 var (
@@ -70,6 +75,7 @@ var (
 )
 
 type LocalPathProvisioner struct {
+	provisionerName    string
 	ctx                context.Context
 	kubeClient         *clientset.Clientset
 	namespace          string
@@ -99,6 +105,7 @@ type ConfigData struct {
 	CmdTimeoutSeconds int    `json:"cmdTimeoutSeconds,omitempty"`
 	SetupCommand      string `json:"setupCommand,omitempty"`
 	TeardownCommand   string `json:"teardownCommand,omitempty"`
+	ResizeCommand     string `json:"resizeCommand,omitempty"`
 	StorageClassConfigData
 	StorageClassConfigs map[string]StorageClassConfigData `json:"storageClassConfigs"`
 }
@@ -116,14 +123,16 @@ type Config struct {
 	CmdTimeoutSeconds int
 	SetupCommand      string
 	TeardownCommand   string
+	ResizeCommand     string
 	StorageClassConfig
 	StorageClassConfigs map[string]StorageClassConfig
 }
 
 func NewProvisioner(ctx context.Context, kubeClient *clientset.Clientset,
-	configFile, namespace, helperImage, configMapName, serviceAccountName, helperPodYaml string, allowUnsafeHelperPodTemplate bool) (*LocalPathProvisioner, error) {
+	configFile, namespace, helperImage, configMapName, serviceAccountName, helperPodYaml string, allowUnsafeHelperPodTemplate bool, provisionerName string) (*LocalPathProvisioner, error) {
 	p := &LocalPathProvisioner{
-		ctx: ctx,
+		provisionerName: provisionerName,
+		ctx:             ctx,
 
 		kubeClient:         kubeClient,
 		namespace:          namespace,
@@ -148,6 +157,55 @@ func NewProvisioner(ctx context.Context, kubeClient *clientset.Clientset,
 	}
 	p.watchAndRefreshConfig()
 	return p, nil
+}
+
+// Name returns the name used by the external resizer controller.
+func (p *LocalPathProvisioner) Name() string {
+	return DefaultResizerName
+}
+
+func (p *LocalPathProvisioner) DriverSupportsControlPlaneExpansion() bool {
+	return false
+}
+
+func (p *LocalPathProvisioner) CanSupport(pv *v1.PersistentVolume, _ *v1.PersistentVolumeClaim) bool {
+	for key, value := range pv.Annotations {
+		if (key == provisionerNameAnnotationKey || key == defaultProvisionerNameAnnotationKey) && value == p.provisionerName {
+			return true
+		}
+	}
+	logrus.Debugf("Resize not supported: %v", pv)
+	return false
+}
+
+func (p *LocalPathProvisioner) Resize(pv *v1.PersistentVolume, requestSize resource.Quantity) (resource.Quantity, bool, error) {
+	logrus.Debugf("Resize reconciler for pv %q with request size %q", pv.Name, requestSize.String())
+	cfg, err := p.pickConfig(pv.Spec.StorageClassName)
+	if err != nil {
+		return requestSize, false, err
+	}
+	path, node, err := p.getPathAndNodeForPV(pv, cfg)
+	if err != nil {
+		return requestSize, false, err
+	}
+	resizeCmd := make([]string, 0, 2)
+	if p.config.ResizeCommand == "" {
+		resizeCmd = append(resizeCmd, "/bin/sh", "-c", `if [ -f /script/resize ]; then exec /bin/sh /script/resize "$@"; fi`, "resize")
+	} else {
+		resizeCmd = append(resizeCmd, p.config.ResizeCommand)
+	}
+
+	if err := p.createHelperPod(ActionTypeResize, resizeCmd, volumeOptions{
+		Name:        pv.Name,
+		Path:        path,
+		Mode:        *pv.Spec.VolumeMode,
+		SizeInBytes: requestSize.Value(),
+		Node:        node,
+	}, cfg); err != nil {
+		return requestSize, false, err
+	}
+
+	return requestSize, false, nil
 }
 
 func (p *LocalPathProvisioner) refreshConfig() error {
@@ -614,8 +672,11 @@ func (p *LocalPathProvisioner) provisionFor(opts pvController.ProvisionOptions, 
 	}
 	return &v1.PersistentVolume{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        name,
-			Annotations: map[string]string{nodeNameAnnotationKey: nodeName},
+			Name: name,
+			Annotations: map[string]string{
+				nodeNameAnnotationKey:        nodeName,
+				provisionerNameAnnotationKey: p.provisionerName,
+			},
 		},
 		Spec: v1.PersistentVolumeSpec{
 			PersistentVolumeReclaimPolicy: *opts.StorageClass.ReclaimPolicy,
@@ -787,18 +848,27 @@ func (p *LocalPathProvisioner) createHelperPod(action ActionType, cmd []string, 
 
 	keyToPathItems := make([]v1.KeyToPath, 0, 2)
 
-	if p.config.SetupCommand == "" {
+	if action == ActionTypeCreate && p.config.SetupCommand == "" {
 		keyToPathItems = append(keyToPathItems, v1.KeyToPath{
 			Key:  "setup",
 			Path: "setup",
 		})
 	}
 
-	if p.config.TeardownCommand == "" {
+	if action == ActionTypeDelete && p.config.TeardownCommand == "" {
 		keyToPathItems = append(keyToPathItems, v1.KeyToPath{
 			Key:  "teardown",
 			Path: "teardown",
 		})
+	}
+
+	var optional *bool
+	if action == ActionTypeResize && p.config.ResizeCommand == "" {
+		keyToPathItems = append(keyToPathItems, v1.KeyToPath{
+			Key:  "resize",
+			Path: "resize",
+		})
+		optional = ptr.To(true)
 	}
 
 	if len(keyToPathItems) > 0 {
@@ -809,7 +879,8 @@ func (p *LocalPathProvisioner) createHelperPod(action ActionType, cmd []string, 
 					LocalObjectReference: v1.LocalObjectReference{
 						Name: p.configMapName,
 					},
-					Items: keyToPathItems,
+					Items:    keyToPathItems,
+					Optional: optional,
 				},
 			},
 		})
@@ -1001,6 +1072,7 @@ func canonicalizeConfig(data *ConfigData) (cfg *Config, err error) {
 	}
 	cfg.SetupCommand = data.SetupCommand
 	cfg.TeardownCommand = data.TeardownCommand
+	cfg.ResizeCommand = data.ResizeCommand
 	if data.CmdTimeoutSeconds > 0 {
 		cfg.CmdTimeoutSeconds = data.CmdTimeoutSeconds
 	} else {
