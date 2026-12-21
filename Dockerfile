@@ -9,6 +9,7 @@ ENV GOFLAGS=-mod=vendor
 ENV KIND_VERSION=v0.32.0
 ENV KUBECTL_VERSION=v1.35.1
 ENV KUSTOMIZE_VERSION=v5.5.0
+ENV HELM_VERSION=v3.22.2
 ENV GOLANGCI_LINT_VERSION=v2.16.0
 
 RUN apk add --no-cache \
@@ -31,7 +32,8 @@ RUN if [ "${ARCH}" = "amd64" ] || [ "${ARCH}" = "arm64" ]; then \
     chmod +x /usr/local/bin/kind && \
     curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${ARCH}/kubectl" -o /usr/local/bin/kubectl && \
     chmod +x /usr/local/bin/kubectl && \
-    curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_${ARCH}.tar.gz" | tar -xz -C /usr/local/bin; \
+    curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_${ARCH}.tar.gz" | tar -xz -C /usr/local/bin && \
+    curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-${ARCH}.tar.gz" | tar -xzo --strip-components=1 -C /usr/local/bin "linux-${ARCH}/helm"; \
     fi
 
 # Download the release directly instead of using install.sh: its checksum lookup
@@ -53,7 +55,9 @@ FROM base AS build
 RUN ./scripts/build
 
 FROM build AS test
-RUN ./scripts/test
+# The chart tests skip without helm, which is only installed for these architectures.
+# Fail there instead, so a missing helm does not hide them.
+RUN if [ "${ARCH}" = "amd64" ] || [ "${ARCH}" = "arm64" ]; then HELM_REQUIRED=1 ./scripts/test; else ./scripts/test; fi
 
 FROM test AS validate
 RUN ./scripts/validate && touch /validate.done

@@ -178,6 +178,28 @@ helperPod:
     #   cpu: 100m
     #   memory: 128Mi
 
+  ## Whether the helper pod mounts a service account API token. The helper pod
+  ## runs as the provisioner's service account. If unset, the field is not
+  ## rendered and the service account's own setting applies. Set to false to
+  ## keep the token out of the helper pod, which does not call the Kubernetes API.
+  automountServiceAccountToken: ~
+
+  ## Pod-level securityContext of the helper pod. The provisioner rejects
+  ## runAsUser: 0, runAsGroup: 0 and sysctls unless it runs with
+  ## --allow-unsafe-helper-pod-template.
+  podSecurityContext: {}
+    # seccompProfile:
+    #   type: RuntimeDefault
+
+  ## Container-level securityContext of the helper pod. By default the provisioner
+  ## rejects privileged: true, allowPrivilegeEscalation: true and capabilities.add.
+  ## Teardown may need DAC_OVERRIDE to remove directories owned by another user
+  ## with mode 0700. Dropping all capabilities can prevent volume cleanup.
+  ## A non-root helper needs write access to the node path for setup.
+  securityContext: {}
+    # allowPrivilegeEscalation: false
+    # readOnlyRootFilesystem: true
+
 rbac:
   # Specifies whether RBAC resources should be created
   create: true
