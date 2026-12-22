@@ -107,6 +107,7 @@ jobs:
       with:
         context: ./
         push: true
+        sbom: true
         platforms: linux/amd64,linux/arm64,linux/arm,linux/ppc64le,linux/riscv64,linux/s390x
         tags: |
           ${{ env.DOCKERHUB_IMAGE }}:${{ env.branch }}-head
@@ -120,6 +121,7 @@ jobs:
       with:
         context: ./
         push: true
+        sbom: true
         platforms: linux/amd64,linux/arm64,linux/arm,linux/ppc64le,linux/riscv64,linux/s390x
         tags: |
           ${{ env.DOCKERHUB_IMAGE }}:${{ github.ref_name }}
