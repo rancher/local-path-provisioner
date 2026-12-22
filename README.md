@@ -226,7 +226,7 @@ The configuration must obey following rules:
 * The `teardown` script is run after the volume is deleted, to cleanup the volume directory on the node.
 * The `helperPod.yaml` template is used to create a helper Pod that runs the `setup` or `teardown` script.
 
-By default, the helper pod template is validated before it is accepted. The template may customize the helper container image and regular pod settings such as `priorityClassName` and `tolerations`, but it must not define its own `securityContext`, `volumes`, `volumeMounts`, `initContainers`, `ephemeralContainers`, `envFrom`, `env.valueFrom`, `lifecycle`, `livenessProbe`, `readinessProbe`, `startupProbe`, host namespaces, `spec.nodeName`, or `spec.serviceAccountName`.
+By default, the helper pod template is validated before it is accepted. The template may customize the helper container image and regular pod settings such as `priorityClassName`, `tolerations` and a hardening `securityContext`, but it must not define `volumes`, `volumeMounts`, `initContainers`, `ephemeralContainers`, `envFrom`, `env.valueFrom`, `lifecycle`, `livenessProbe`, `readinessProbe`, `startupProbe`, host namespaces, `spec.nodeName`, or `spec.serviceAccountName`. Its `securityContext` must not set `privileged: true`, `allowPrivilegeEscalation: true`, `capabilities.add`, a pod-level `runAsUser` or `runAsGroup` of 0, or `sysctls`.
 
 If you intentionally need a privileged helper pod template, you must opt in explicitly by setting `--allow-unsafe-helper-pod-template` or `ALLOW_UNSAFE_HELPER_POD_TEMPLATE=true` on the provisioner deployment. This disables those safety checks and should only be used for trusted, administrator-managed configurations.
 

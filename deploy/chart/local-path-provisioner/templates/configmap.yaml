@@ -49,6 +49,17 @@ data:
       {{- if .Values.configmap.helperPod.priorityClassName }}
       priorityClassName: {{ .Values.configmap.helperPod.priorityClassName }}
       {{- end }}
+      {{- $automount := .Values.helperPod.automountServiceAccountToken }}
+      {{- if not (kindIs "invalid" $automount) }}
+      {{- if not (kindIs "bool" $automount) }}
+      {{- fail "helperPod.automountServiceAccountToken must be a boolean or null" }}
+      {{- end }}
+      automountServiceAccountToken: {{ $automount }}
+      {{- end }}
+      {{- with .Values.helperPod.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       tolerations:
         - key: node.kubernetes.io/disk-pressure
           operator: Exists
@@ -66,3 +77,7 @@ data:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           resources:
             {{- toYaml .Values.helperPod.resources | nindent 12 }}
+          {{- with .Values.helperPod.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
