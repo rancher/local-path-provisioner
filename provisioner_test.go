@@ -2,11 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	clientset "k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+
+	pvController "sigs.k8s.io/sig-storage-lib-external-provisioner/v11/controller"
 )
 
 // An empty string in a "paths" list must be rejected with an error, not
@@ -120,6 +128,68 @@ func TestShouldProvisionSkipsVolumePopulators(t *testing.T) {
 			}
 			if got := p.ShouldProvision(context.Background(), pvc); got != tt.want {
 				t.Errorf("ShouldProvision() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// The PV handed to ShouldDelete comes from the informer cache and can still
+// look deletable after the PV was deleted. The API server has the final say,
+// but it must only be asked about volumes that are due for deletion.
+func TestShouldDeleteSkipsDeletedVolumes(t *testing.T) {
+	now := metav1.NewTime(time.Now())
+	newPV := func(phase v1.PersistentVolumePhase, policy v1.PersistentVolumeReclaimPolicy, deleted *metav1.Time) *v1.PersistentVolume {
+		return &v1.PersistentVolume{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "PersistentVolume"},
+			ObjectMeta: metav1.ObjectMeta{Name: "pvc-1", DeletionTimestamp: deleted},
+			Spec:       v1.PersistentVolumeSpec{PersistentVolumeReclaimPolicy: policy},
+			Status:     v1.PersistentVolumeStatus{Phase: phase},
+		}
+	}
+	released := newPV(v1.VolumeReleased, v1.PersistentVolumeReclaimDelete, nil)
+	tests := []struct {
+		name     string
+		cached   *v1.PersistentVolume
+		status   int
+		current  *v1.PersistentVolume
+		want     bool
+		requests int
+	}{
+		{"released", released, http.StatusOK, released, true, 1},
+		{"already deleted", released, http.StatusNotFound, nil, false, 1},
+		{"already being deleted", released, http.StatusOK, newPV(v1.VolumeReleased, v1.PersistentVolumeReclaimDelete, &now), false, 1},
+		{"API error", released, http.StatusForbidden, nil, true, 1},
+		{"bound", newPV(v1.VolumeBound, v1.PersistentVolumeReclaimDelete, nil), http.StatusNotFound, nil, true, 0},
+		{"retained", newPV(v1.VolumeReleased, v1.PersistentVolumeReclaimRetain, nil), http.StatusNotFound, nil, true, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v1/persistentvolumes/pvc-1" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				if tt.current != nil {
+					if err := json.NewEncoder(w).Encode(tt.current); err != nil {
+						t.Errorf("encode: %v", err)
+					}
+				}
+			}))
+			defer server.Close()
+			kubeClient, err := clientset.NewForConfig(&rest.Config{Host: server.URL})
+			if err != nil {
+				t.Fatalf("NewForConfig: %v", err)
+			}
+
+			var guard pvController.DeletionGuard = &LocalPathProvisioner{kubeClient: kubeClient}
+			if got := guard.ShouldDelete(context.Background(), tt.cached); got != tt.want {
+				t.Errorf("ShouldDelete() = %v, want %v", got, tt.want)
+			}
+			if requests != tt.requests {
+				t.Errorf("got %d API requests, want %d", requests, tt.requests)
 			}
 		})
 	}
