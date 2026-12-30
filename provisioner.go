@@ -633,7 +633,7 @@ func (p *LocalPathProvisioner) provisionFor(opts pvController.ProvisionOptions, 
 // ShouldDelete re-reads a PV that is due for deletion from the API server. The
 // controller works from an informer cache, so a PV that is requeued while it is
 // being deleted can come back before the cache has seen the deletion, and would
-// be deleted a second time.
+// be deleted a second time. The phase and reclaim policy can be stale as well.
 func (p *LocalPathProvisioner) ShouldDelete(ctx context.Context, pv *v1.PersistentVolume) bool {
 	if pv.Status.Phase != v1.VolumeReleased || pv.Spec.PersistentVolumeReclaimPolicy != v1.PersistentVolumeReclaimDelete {
 		return true
@@ -649,6 +649,14 @@ func (p *LocalPathProvisioner) ShouldDelete(ctx context.Context, pv *v1.Persiste
 	}
 	if current.DeletionTimestamp != nil {
 		logrus.Debugf("skipping deletion of volume %v: it is already being deleted", pv.Name)
+		return false
+	}
+	if current.UID != pv.UID {
+		logrus.Debugf("skipping deletion of volume %v: it was replaced by another volume with the same name", pv.Name)
+		return false
+	}
+	if current.Status.Phase != v1.VolumeReleased || current.Spec.PersistentVolumeReclaimPolicy != v1.PersistentVolumeReclaimDelete {
+		logrus.Debugf("skipping deletion of volume %v: its phase is now %v and its reclaim policy %v", pv.Name, current.Status.Phase, current.Spec.PersistentVolumeReclaimPolicy)
 		return false
 	}
 	return true

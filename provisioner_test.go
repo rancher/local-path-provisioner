@@ -134,19 +134,22 @@ func TestShouldProvisionSkipsVolumePopulators(t *testing.T) {
 }
 
 // The PV handed to ShouldDelete comes from the informer cache and can still
-// look deletable after the PV was deleted. The API server has the final say,
-// but it must only be asked about volumes that are due for deletion.
+// look deletable after the PV was deleted, recreated or changed. The API server
+// has the final say, but it must only be asked about volumes that are due for
+// deletion.
 func TestShouldDeleteSkipsDeletedVolumes(t *testing.T) {
 	now := metav1.NewTime(time.Now())
 	newPV := func(phase v1.PersistentVolumePhase, policy v1.PersistentVolumeReclaimPolicy, deleted *metav1.Time) *v1.PersistentVolume {
 		return &v1.PersistentVolume{
 			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "PersistentVolume"},
-			ObjectMeta: metav1.ObjectMeta{Name: "pvc-1", DeletionTimestamp: deleted},
+			ObjectMeta: metav1.ObjectMeta{Name: "pvc-1", UID: "uid-1", DeletionTimestamp: deleted},
 			Spec:       v1.PersistentVolumeSpec{PersistentVolumeReclaimPolicy: policy},
 			Status:     v1.PersistentVolumeStatus{Phase: phase},
 		}
 	}
 	released := newPV(v1.VolumeReleased, v1.PersistentVolumeReclaimDelete, nil)
+	recreated := released.DeepCopy()
+	recreated.UID = "uid-2"
 	tests := []struct {
 		name     string
 		cached   *v1.PersistentVolume
@@ -158,6 +161,9 @@ func TestShouldDeleteSkipsDeletedVolumes(t *testing.T) {
 		{"released", released, http.StatusOK, released, true, 1},
 		{"already deleted", released, http.StatusNotFound, nil, false, 1},
 		{"already being deleted", released, http.StatusOK, newPV(v1.VolumeReleased, v1.PersistentVolumeReclaimDelete, &now), false, 1},
+		{"recreated with the same name", released, http.StatusOK, recreated, false, 1},
+		{"changed to Retain", released, http.StatusOK, newPV(v1.VolumeReleased, v1.PersistentVolumeReclaimRetain, nil), false, 1},
+		{"no longer released", released, http.StatusOK, newPV(v1.VolumeAvailable, v1.PersistentVolumeReclaimDelete, nil), false, 1},
 		{"API error", released, http.StatusForbidden, nil, true, 1},
 		{"bound", newPV(v1.VolumeBound, v1.PersistentVolumeReclaimDelete, nil), http.StatusNotFound, nil, true, 0},
 		{"retained", newPV(v1.VolumeReleased, v1.PersistentVolumeReclaimRetain, nil), http.StatusNotFound, nil, true, 0},
