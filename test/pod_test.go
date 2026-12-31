@@ -210,6 +210,43 @@ func (p *PodTestSuite) TestPodWithCustomNodeAffinityKey() {
 	p.Equal(customValue, strings.Trim(string(output), "'"), "PV node affinity value should match the custom label value")
 }
 
+// The label kubernetes.io/hostname can differ from the name of the node. The
+// directory of a volume must be removed from such a node too.
+func (p *PodTestSuite) TestVolumeCleanupWhenHostnameIsNotNodeName() {
+	p.kustomizeDir = "pod-with-hostname-not-node-name"
+	kustomizeDir := testdataFile(p.kustomizeDir)
+
+	setHostname := func(hostname string) {
+		cmd := fmt.Sprintf("kubectl label node kind-worker2 kubernetes.io/hostname=%s --overwrite", hostname)
+		if _, err := runCmd(p.T(), cmd, "", p.config.envs(), nil); err != nil {
+			p.FailNow("", "failed to label node", err)
+		}
+	}
+	setHostname("pool-a2")
+	defer setHostname("kind-worker2")
+
+	runTest(p, []string{p.config.IMAGE}, "ready", hostPathVolumeType)
+
+	pvCmd := `kubectl get pv "$(kubectl get pvc local-path-pvc -o jsonpath='{.spec.volumeName}')" -o jsonpath='{.metadata.name} {.spec.hostPath.path}'`
+	c := createCmd(p.T(), pvCmd, kustomizeDir, p.config.envs(), nil)
+	output, err := c.CombinedOutput()
+	if err != nil {
+		p.FailNow("", "failed to get the PV", string(output), err)
+	}
+	pvName, path, _ := strings.Cut(string(output), " ")
+
+	for _, cmd := range []string{
+		fmt.Sprintf("docker exec kind-worker2 test -d %s", path),
+		"kubectl delete pod/volume-test pvc/local-path-pvc --timeout=120s",
+		fmt.Sprintf("kubectl wait --for=delete pv/%s --timeout=120s", pvName),
+		fmt.Sprintf("docker exec kind-worker2 test ! -e %s", path),
+	} {
+		if _, err := runCmd(p.T(), cmd, kustomizeDir, p.config.envs(), nil); err != nil {
+			p.FailNow("", "failed to run command", cmd, err)
+		}
+	}
+}
+
 func (p *PodTestSuite) TestPodWithCustomPathPatternStorageClasses() {
 	p.kustomizeDir = "custom-path-pattern"
 
@@ -450,7 +487,7 @@ func testdataFile(fields ...string) string {
 func deleteKustomizeDeployment(t *testing.T, kustomizeDir string, envs []string) error {
 	_, err := runCmd(
 		t,
-		"kustomize build | kubectl delete --timeout=180s -f -",
+		"kustomize build | kubectl delete --ignore-not-found --timeout=180s -f -",
 		testdataFile(kustomizeDir),
 		envs,
 		nil,
