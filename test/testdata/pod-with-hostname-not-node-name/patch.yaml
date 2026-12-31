@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: volume-test
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: pool-a2

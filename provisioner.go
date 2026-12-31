@@ -22,6 +22,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	k8serror "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	clientset "k8s.io/client-go/kubernetes"
 
 	pvController "sigs.k8s.io/sig-storage-lib-external-provisioner/v11/controller"
@@ -716,25 +717,65 @@ func (p *LocalPathProvisioner) getPathAndNodeForPV(pv *v1.PersistentVolume, cfg 
 		return "", "", fmt.Errorf("no NodeAffinity.Required set")
 	}
 
-	node = ""
+	labelKey, labelValue := "", ""
 	for _, selectorTerm := range required.NodeSelectorTerms {
 		for _, expression := range selectorTerm.MatchExpressions {
 			if expression.Operator == v1.NodeSelectorOpIn {
 				if len(expression.Values) != 1 {
 					return "", "", fmt.Errorf("multiple values for the node affinity")
 				}
-				node = expression.Values[0]
+				labelKey, labelValue = expression.Key, expression.Values[0]
 				break
 			}
 		}
-		if node != "" {
+		if labelValue != "" {
 			break
 		}
 	}
-	if node == "" {
+	if labelValue == "" {
 		return "", "", fmt.Errorf("cannot find affinited node")
 	}
+
+	node, err = p.getNodeNameByLabel(labelKey, labelValue, pv.Annotations[nodeNameAnnotationKey])
+	if err != nil {
+		return "", "", err
+	}
 	return path, node, nil
+}
+
+// getNodeNameByLabel returns the name of the node with the label key=value from
+// the node affinity of a PV. The value is not always the name of the node: even
+// kubernetes.io/hostname can differ from it.
+// If several nodes have the label, only selectedNode, the node the volume was
+// created on, is accepted. The same path on another node can hold other data.
+// The returned node may no longer exist.
+func (p *LocalPathProvisioner) getNodeNameByLabel(key, value, selectedNode string) (string, error) {
+	nodes, err := p.kubeClient.CoreV1().Nodes().List(context.TODO(), metav1.ListOptions{
+		LabelSelector: labels.Set{key: value}.String(),
+	})
+	if err != nil {
+		return "", errors.Wrapf(err, "failed to list the nodes with the label %v=%v", key, value)
+	}
+
+	switch len(nodes.Items) {
+	case 0:
+		// The label was changed or removed, or the node is gone.
+		if selectedNode != "" {
+			return selectedNode, nil
+		}
+		// A PV without the annotation. provisionFor uses the name of the node
+		// as the value if the node does not have the label.
+		return value, nil
+	case 1:
+		return nodes.Items[0].Name, nil
+	}
+	for _, node := range nodes.Items {
+		if node.Name == selectedNode {
+			return selectedNode, nil
+		}
+	}
+	return "", fmt.Errorf("%d nodes have the label %v=%v, and none of them is %q, the node the volume was created on",
+		len(nodes.Items), key, value, selectedNode)
 }
 
 type volumeOptions struct {
